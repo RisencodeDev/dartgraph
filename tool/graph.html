@@ -1591,6 +1591,7 @@ window.__SAMPLE_GRAPH__ = {
         // ensure the node's kind is enabled so it's visible
         const n = nodesById.get(id);
         if (!state.kinds[n.kind]) { state.kinds[n.kind] = true; syncFilterChecks(); }
+        if (n.filterLayer && !state.layers[n.filterLayer]) { state.layers[n.filterLayer] = true; syncFilterChecks(); }
         selectNode(id); centerOnNode(n);
       }));
       redraw();
