@@ -1562,12 +1562,6 @@ window.__SAMPLE_GRAPH__ = {
       roles.forEach(r => { h += `<div class="legend-row"><span class="legend-swatch"><svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5" fill="none" stroke="${roleRing(r)}" stroke-width="2"/></svg></span><span class="ck-label">${escapeHtml(r)}</span></div>`; });
       h += `</div>`;
     }
-    const layers = Array.from(new Set(nodes.map(n => n.layer).filter(Boolean))).sort();
-    if (layers.length) {
-      h += `<div class="legend-block"><h4>Layer glow</h4>`;
-      layers.forEach(l => { h += `<div class="legend-row"><span class="legend-swatch"><svg width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5" fill="${layerColor(l)}" fill-opacity="0.55"/></svg></span><span class="ck-label">${escapeHtml(l)}</span></div>`; });
-      h += `</div>`;
-    }
     body.innerHTML = h;
   }
 
