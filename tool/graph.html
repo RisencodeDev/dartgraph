@@ -764,9 +764,12 @@ window.__SAMPLE_GRAPH__ = {
     return Math.max(n.kind === "method" || n.kind === "function" ? 4 : 6, Math.min(24, r));
   }
   nodes.forEach(n => { n.r = radiusOf(n); });
+  const fileLayers = new Map();
+  nodes.forEach(n => { if (n.kind === "file" && n.layer) fileLayers.set(n.file, n.layer); });
+  nodes.forEach(n => { n.filterLayer = n.layer || (n.file && fileLayers.get(n.file)) || null; });
 
   /* ---------- 4. State ---------- */
-  const LAYER_ORDER = Array.from(new Set(nodes.map(n => n.layer).filter(Boolean))).sort();
+  const LAYER_ORDER = Array.from(new Set(nodes.map(n => n.filterLayer).filter(Boolean))).sort();
   const state = {
     kinds: {}, relations: {}, confidence: {}, layers: {},
     search: "",
@@ -796,12 +799,12 @@ window.__SAMPLE_GRAPH__ = {
   const confCounts = {}; CONF_ORDER.forEach(c => confCounts[c] = 0);
   edges.forEach(e => { if (relCounts[e.relation] != null) relCounts[e.relation]++; if (confCounts[e.confidence] != null) confCounts[e.confidence]++; });
   const layerCounts = {}; LAYER_ORDER.forEach(l => layerCounts[l] = 0);
-  nodes.forEach(n => { if (layerCounts[n.layer] != null) layerCounts[n.layer]++; });
+  nodes.forEach(n => { if (layerCounts[n.filterLayer] != null) layerCounts[n.filterLayer]++; });
 
   /* ---------- 6. Visibility ---------- */
   function nodeVisible(n) {
     if (!state.kinds[n.kind]) return false;
-    if (n.layer && !state.layers[n.layer]) return false;
+    if (n.filterLayer && !state.layers[n.filterLayer]) return false;
     if (state.contextFileFilter) {
       if (n.kind === "file") return n.file === state.contextFileFilter;
       if (n.kind === "external") return false;
