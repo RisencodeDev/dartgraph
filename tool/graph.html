@@ -387,6 +387,9 @@
           <div class="filter-group" id="fg-confidence">
             <div class="fg-head"><span>Confidence</span><button data-all="confidence">all / none</button></div>
           </div>
+          <div class="filter-group" id="fg-layers">
+            <div class="fg-head"><span>Layers</span><button data-all="layers">all / none</button></div>
+          </div>
         </div>
       </div>
 
@@ -763,8 +766,9 @@ window.__SAMPLE_GRAPH__ = {
   nodes.forEach(n => { n.r = radiusOf(n); });
 
   /* ---------- 4. State ---------- */
+  const LAYER_ORDER = Array.from(new Set(nodes.map(n => n.layer).filter(Boolean))).sort();
   const state = {
-    kinds: {}, relations: {}, confidence: {},
+    kinds: {}, relations: {}, confidence: {}, layers: {},
     search: "",
     selected: null,
     theme: document.documentElement.getAttribute("data-theme") || "dark",
@@ -775,11 +779,13 @@ window.__SAMPLE_GRAPH__ = {
   KIND_ORDER.forEach(k => { state.kinds[k] = (k !== "external"); });
   REL_ORDER.forEach(r => { state.relations[r] = (r !== "contains" && r !== "calls"); });
   CONF_ORDER.forEach(c => { state.confidence[c] = (c !== "ambiguous"); });
+  LAYER_ORDER.forEach(l => { state.layers[l] = true; });
 
   function defaultState() {
     KIND_ORDER.forEach(k => { state.kinds[k] = (k !== "external"); });
     REL_ORDER.forEach(r => { state.relations[r] = (r !== "contains" && r !== "calls"); });
     CONF_ORDER.forEach(c => { state.confidence[c] = (c !== "ambiguous"); });
+    LAYER_ORDER.forEach(l => { state.layers[l] = true; });
     state.contextFileFilter = null; state.impactSet = null; state.collapsedFiles.clear();
   }
 
@@ -789,10 +795,13 @@ window.__SAMPLE_GRAPH__ = {
   const relCounts = {}; REL_ORDER.forEach(r => relCounts[r] = 0);
   const confCounts = {}; CONF_ORDER.forEach(c => confCounts[c] = 0);
   edges.forEach(e => { if (relCounts[e.relation] != null) relCounts[e.relation]++; if (confCounts[e.confidence] != null) confCounts[e.confidence]++; });
+  const layerCounts = {}; LAYER_ORDER.forEach(l => layerCounts[l] = 0);
+  nodes.forEach(n => { if (layerCounts[n.layer] != null) layerCounts[n.layer]++; });
 
   /* ---------- 6. Visibility ---------- */
   function nodeVisible(n) {
     if (!state.kinds[n.kind]) return false;
+    if (n.layer && !state.layers[n.layer]) return false;
     if (state.contextFileFilter) {
       if (n.kind === "file") return n.file === state.contextFileFilter;
       if (n.kind === "external") return false;
@@ -1504,11 +1513,20 @@ window.__SAMPLE_GRAPH__ = {
       row.classList.toggle("off", !state.confidence[c]);
       cg.appendChild(row);
     });
+    const lg = document.getElementById("fg-layers");
+    if (!LAYER_ORDER.length) lg.style.display = "none";
+    LAYER_ORDER.forEach(l => {
+      const row = document.createElement("label"); row.className = "check"; row.setAttribute("data-layer", l);
+      row.innerHTML = `<input type="checkbox" ${state.layers[l] ? "checked" : ""}/><span class="box"></span><span class="swatch" style="background:${layerColor(l)}"></span><span class="ck-label">${escapeHtml(l)}</span><span class="ck-count">${layerCounts[l] || 0}</span>`;
+      row.querySelector("input").addEventListener("change", e => { state.layers[l] = e.target.checked; row.classList.toggle("off", !e.target.checked); redraw(); });
+      row.classList.toggle("off", !state.layers[l]);
+      lg.appendChild(row);
+    });
 
     document.querySelectorAll(".fg-head button[data-all]").forEach(btn => {
       btn.addEventListener("click", () => {
         const grp = btn.getAttribute("data-all");
-        const map = grp === "kinds" ? state.kinds : grp === "relations" ? state.relations : state.confidence;
+        const map = grp === "kinds" ? state.kinds : grp === "relations" ? state.relations : grp === "layers" ? state.layers : state.confidence;
         const anyOn = Object.values(map).some(Boolean);
         Object.keys(map).forEach(k => map[k] = !anyOn);
         syncFilterChecks(); redraw();
@@ -1519,6 +1537,7 @@ window.__SAMPLE_GRAPH__ = {
     document.querySelectorAll("#fg-kinds .check").forEach(row => { const k = row.getAttribute("data-kind"); const inp = row.querySelector("input"); inp.checked = state.kinds[k]; row.classList.toggle("off", !state.kinds[k]); });
     document.querySelectorAll("#fg-relations .check").forEach(row => { const r = row.getAttribute("data-rel"); const inp = row.querySelector("input"); inp.checked = state.relations[r]; row.classList.toggle("off", !state.relations[r]); });
     document.querySelectorAll("#fg-confidence .check").forEach(row => { const c = row.getAttribute("data-conf"); const inp = row.querySelector("input"); inp.checked = state.confidence[c]; row.classList.toggle("off", !state.confidence[c]); });
+    document.querySelectorAll("#fg-layers .check").forEach(row => { const l = row.getAttribute("data-layer"); const inp = row.querySelector("input"); inp.checked = state.layers[l]; row.classList.toggle("off", !state.layers[l]); });
   }
 
   function renderLegend() {
