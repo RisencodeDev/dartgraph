@@ -863,6 +863,7 @@ window.__SAMPLE_GRAPH__ = {
     .stop();
   for (let i = 0; i < 300; i++) sim.tick();
   sim.stop();
+  sim.on("tick", () => { if (useCanvas) drawCanvas(); else updatePositions(); });
 
   /* ---------- 8. Renderer selection ---------- */
   const declaredCount = (GRAPH_DATA.summary && GRAPH_DATA.summary.nodes) || 0;
@@ -1035,14 +1036,21 @@ window.__SAMPLE_GRAPH__ = {
     svg.on("click", () => { clearSelection(); });
 
     const drag = d3.drag()
-      .on("start", function (ev, d) { hideTooltip(); })
+      .on("start", function (ev, d) {
+        hideTooltip();
+        if (!ev.active) sim.alphaTarget(0.3).restart();
+        d.fx = d.x; d.fy = d.y;
+      })
       .on("drag", function (ev, d) {
-        d.x = ev.x; d.y = ev.y; d.fx = ev.x; d.fy = ev.y;
-        d3.select(this).select(".pin-dot").style("display", "block");
-        d3.select(this).classed("pinned", true);
+        d.fx = ev.x; d.fy = ev.y;
         updatePositions();
       })
-      .on("end", function (ev, d) { });
+      .on("end", function (ev, d) {
+        if (!ev.active) sim.alphaTarget(0);
+        d.fx = null; d.fy = null;
+        d3.select(this).select(".pin-dot").style("display", "none");
+        d3.select(this).classed("pinned", false);
+      });
     nodeSel.call(drag);
 
     nodeSel.on("click", function (ev, d) { ev.stopPropagation(); selectNode(d.id); })
@@ -1062,6 +1070,7 @@ window.__SAMPLE_GRAPH__ = {
     ctx = canvas.getContext("2d");
     sizeCanvas();
     const sel = d3.select(canvas);
+    zoom.filter(ev => (!ev.ctrlKey || ev.type === "wheel") && !ev.button && !(ev.type === "mousedown" && pick(ev)));
     sel.call(zoom).on("dblclick.zoom", null);
 
     sel.on("click", function (ev) {
@@ -1078,11 +1087,30 @@ window.__SAMPLE_GRAPH__ = {
     sel.on("dblclick", function (ev) { const n = pick(ev); if (n) { n.fx = null; n.fy = null; drawCanvas(); } });
 
     const drag = d3.drag()
-      .subject(function (ev) { return pick(ev, true); })
+      .subject(function (ev) {
+        const n = pick(ev, true);
+        if (!n) return null;
+        const s = transform.apply([n.x, n.y]);
+        return { x: s[0], y: s[1], node: n };
+      })
+      .on("start", function (ev) {
+        if (!ev.subject || !ev.subject.node) return;
+        if (!ev.active) sim.alphaTarget(0.3).restart();
+        const n = ev.subject.node;
+        n.fx = n.x; n.fy = n.y;
+      })
       .on("drag", function (ev) {
-        if (!ev.subject) return;
+        if (!ev.subject || !ev.subject.node) return;
         const p = transform.invert([ev.x, ev.y]);
-        ev.subject.x = p[0]; ev.subject.y = p[1]; ev.subject.fx = p[0]; ev.subject.fy = p[1];
+        const n = ev.subject.node;
+        n.fx = p[0]; n.fy = p[1];
+        drawCanvas();
+      })
+      .on("end", function (ev) {
+        if (!ev.subject || !ev.subject.node) return;
+        if (!ev.active) sim.alphaTarget(0);
+        const n = ev.subject.node;
+        n.fx = null; n.fy = null;
         drawCanvas();
       });
     sel.call(drag);
