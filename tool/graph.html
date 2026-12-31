@@ -245,7 +245,9 @@
     color: var(--text-muted); display: grid; place-items: center;
   }
   .tbtn:hover { background: var(--surface-3); color: var(--text); }
-  .tbtn.wide { width: auto; padding: 0 11px; gap: 6px; font: inherit; font-size: 11.5px; font-weight: 500; }
+  .tbtn.wide { width: auto; padding: 0 11px; gap: 6px; font: inherit; font-size: 11.5px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; }
+  .tbtn[aria-pressed="true"] { color: var(--accent); background: var(--surface-3); }
+  .tbtn:disabled { opacity: 0.4; cursor: not-allowed; }
 
   /* ---- Zoom badge ---- */
   #zoom-badge {
@@ -412,6 +414,7 @@
       <button class="tbtn" id="tb-fit" title="Fit to screen" aria-label="Fit to screen"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/></svg></button>
       <div class="tdiv"></div>
       <button class="tbtn wide" id="tb-reset" title="Reset filters"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg> Reset</button>
+      <button class="tbtn wide" id="tb-layered" aria-pressed="false" title="Layered layout (elkjs, crossing-minimized)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5h5v5H4zM15 5h5v5h-5zM9.5 15h5v4h-5zM9 7.5h6M12 12.5v2.5"/></svg> Layered</button>
       <button class="tbtn" id="tb-theme" title="Toggle theme" aria-label="Toggle theme"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
       <button class="tbtn" id="tb-export" title="Export SVG" aria-label="Export SVG"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg></button>
     </div>
@@ -645,6 +648,7 @@ window.__SAMPLE_GRAPH__ = {
 </script>
 
 <script src="https://d3js.org/d3.v7.min.js"></script>
+<script src="https://unpkg.com/elkjs@0.12.2/lib/elk.bundled.js"></script>
 <script>
 /* ============================================================================
    dart_source_graph viewer — engine
@@ -864,6 +868,184 @@ window.__SAMPLE_GRAPH__ = {
   for (let i = 0; i < 300; i++) sim.tick();
   sim.stop();
   sim.on("tick", () => { if (useCanvas) drawCanvas(); else updatePositions(); });
+  const forcePos = new Map(nodes.map(n => [n.id, { x: n.x, y: n.y }]));
+  let layoutMode = "force";
+  let layeredPos = null;
+  let layoutBusy = false;
+  let layoutPending = false;
+  let layoutSig = null;
+  let relayoutTimer = null;
+  const elkAvailable = typeof ELK !== "undefined";
+
+  function kickSim(on) {
+    if (layoutMode !== "force") return;
+    if (on) sim.alphaTarget(0.3).restart(); else sim.alphaTarget(0);
+  }
+
+  function unit(dx, dy) {
+    const d = Math.sqrt(dx * dx + dy * dy) || 1;
+    return { x: dx / d, y: dy / d };
+  }
+
+  function nodeBox(n) {
+    if (NODE_SHAPE[n.kind] === "rect") return { w: n.r * 2.2, h: n.r * 1.7 };
+    return { w: n.r * 2, h: n.r * 2 };
+  }
+
+  function visSig() {
+    return nodes.filter(n => n.visible).map(n => n.id).join("|") + "#" + edges.filter(e => e.visible).map(e => e.id).join("|");
+  }
+
+  function computeLayered() {
+    const visNodes = nodes.filter(n => n.visible);
+    const visEdges = edges.filter(e => e.visible && e.sourceId !== e.targetId);
+    const linked = new Set();
+    visEdges.forEach(e => { linked.add(e.sourceId); linked.add(e.targetId); });
+    const laid = visNodes.filter(n => linked.has(n.id));
+    const isolated = visNodes.filter(n => !linked.has(n.id));
+    const elk = new ELK();
+    const graph = {
+      id: "root",
+      layoutOptions: {
+        "elk.algorithm": "layered",
+        "elk.direction": "DOWN",
+        "elk.edgeRouting": "POLYLINE",
+        "elk.spacing.nodeNode": "16",
+        "elk.layered.spacing.nodeNodeBetweenLayers": "40",
+        "elk.layered.thoroughness": "50"
+      },
+      children: laid.map(n => {
+        const b = nodeBox(n);
+        return { id: n.id, width: b.w, height: b.h + (LABELED_KINDS.has(n.kind) ? 14 : 0) };
+      }),
+      edges: visEdges.map(e => ({ id: e.id, sources: [e.sourceId], targets: [e.targetId] }))
+    };
+    return elk.layout(graph).then(out => {
+      const nodePos = new Map();
+      let minX = Infinity, maxX = -Infinity, maxY = -Infinity;
+      out.children.forEach(c => {
+        const b = nodeBox(nodesById.get(c.id));
+        nodePos.set(c.id, { x: c.x + b.w / 2, y: c.y + b.h / 2 });
+        minX = Math.min(minX, c.x); maxX = Math.max(maxX, c.x + b.w); maxY = Math.max(maxY, c.y + c.height);
+      });
+      if (!isFinite(minX)) { minX = 0; maxX = 0; maxY = 0; }
+      const gridWidth = Math.max(maxX - minX, 600);
+      const placeGrid = (list, cw, ch, y0) => {
+        const cols = Math.max(1, Math.floor(gridWidth / cw));
+        list.forEach((n, i) => {
+          nodePos.set(n.id, { x: minX + (i % cols) * cw + cw / 2, y: y0 + Math.floor(i / cols) * ch + ch / 2 });
+        });
+        return list.length ? y0 + Math.ceil(list.length / cols) * ch + 40 : y0;
+      };
+      let gridY = laid.length ? maxY + 60 : 0;
+      gridY = placeGrid(isolated.filter(n => LABELED_KINDS.has(n.kind)), 44, 150, gridY);
+      placeGrid(isolated.filter(n => !LABELED_KINDS.has(n.kind)), 40, 40, gridY);
+      const bends = new Map();
+      (out.edges || []).forEach(le => {
+        const sec = le.sections && le.sections[0];
+        bends.set(le.id, sec && sec.bendPoints ? sec.bendPoints.map(p => ({ x: p.x, y: p.y })) : []);
+      });
+      // 90° anticlockwise on screen (y grows downward): (x, y) -> (y, -x)
+      const turn = p => ({ x: p.y, y: -p.x });
+      nodePos.forEach((p, id) => nodePos.set(id, turn(p)));
+      bends.forEach((pts, id) => bends.set(id, pts.map(turn)));
+      return { nodePos, bends };
+    });
+  }
+
+  function edgeGeom(e) {
+    const s = nodesById.get(e.sourceId), t = nodesById.get(e.targetId);
+    const st = EDGE_STYLE[e.relation] || {};
+    const pts = [{ x: s.x, y: s.y }].concat(e.bends || [], [{ x: t.x, y: t.y }]);
+    const u0 = unit(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    const last = pts[pts.length - 1], prev = pts[pts.length - 2];
+    const un = unit(last.x - prev.x, last.y - prev.y);
+    return {
+      start: { x: s.x + u0.x * (s.r + (st.doubleArrow ? 6 : 1)), y: s.y + u0.y * (s.r + (st.doubleArrow ? 6 : 1)) },
+      end: { x: t.x - un.x * (t.r + (st.arrow ? 6 : 2)), y: t.y - un.y * (t.r + (st.arrow ? 6 : 2)) },
+      mid: pts.slice(1, -1),
+      startDir: u0, endDir: un,
+      style: st
+    };
+  }
+
+  function pathOf(g) {
+    return "M" + [g.start].concat(g.mid, [g.end]).map(p => p.x.toFixed(1) + "," + p.y.toFixed(1)).join(" L");
+  }
+
+  function showVeil(on) { document.getElementById("veil").classList.toggle("hide", !on); }
+
+  function commitVisibility() {
+    nodes.forEach(n => { n.shown = n.visible; });
+    edges.forEach(e => { e.shown = e.visible; });
+  }
+
+  function applyLayout(mode) {
+    layoutMode = mode;
+    commitVisibility();
+    sim.stop(); sim.alphaTarget(0);
+    nodes.forEach(n => {
+      const p = mode === "force" ? forcePos.get(n.id) : layeredPos.nodePos.get(n.id);
+      if (p) { n.x = p.x; n.y = p.y; }
+      n.fx = null; n.fy = null;
+    });
+    edges.forEach(e => { e.bends = mode === "layered" ? (layeredPos.bends.get(e.id) || []) : null; });
+    if (useCanvas) drawCanvas(); else { updatePositions(); updateSVGStyles(); }
+  }
+
+  async function ensureLayered(showProgress) {
+    if (layeredPos && visSig() === layoutSig) return true;
+    if (showProgress) showVeil(true);
+    try {
+      let sig, res;
+      do {
+        await new Promise(r => setTimeout(r, 0));
+        sig = visSig();
+        res = await computeLayered();
+      } while (visSig() !== sig);
+      layeredPos = res;
+      layoutSig = sig;
+    } catch (err) {
+      console.error("Layered layout failed:", err);
+      if (showProgress) showVeil(false);
+      return false;
+    }
+    if (showProgress) showVeil(false);
+    return true;
+  }
+
+  function scheduleRelayout() {
+    if (layoutMode !== "layered") return;
+    clearTimeout(relayoutTimer);
+    relayoutTimer = setTimeout(relayoutLayered, 120);
+  }
+
+  async function relayoutLayered() {
+    if (layoutMode !== "layered") return;
+    if (layoutBusy) { layoutPending = true; return; }
+    if (visSig() === layoutSig) return;
+    layoutBusy = true;
+    const ok = await ensureLayered(false);
+    layoutBusy = false;
+    if (ok && layoutMode === "layered") { applyLayout("layered"); fitView(); }
+    if (layoutPending) { layoutPending = false; scheduleRelayout(); }
+  }
+
+  async function setLayered(on) {
+    const target = on ? "layered" : "force";
+    if (layoutBusy || target === layoutMode || (on && !elkAvailable)) return;
+    layoutBusy = true;
+    if (on) {
+      const ok = await ensureLayered(true);
+      if (!ok) { layoutBusy = false; return; }
+    }
+    applyLayout(target);
+    document.getElementById("tb-layered").setAttribute("aria-pressed", on ? "true" : "false");
+    try { localStorage.setItem("dartgraph.layout", target); } catch (e) { /* storage unavailable */ }
+    fitView();
+    layoutBusy = false;
+    if (on) scheduleRelayout();
+  }
 
   /* ---------- 8. Renderer selection ---------- */
   const declaredCount = (GRAPH_DATA.summary && GRAPH_DATA.summary.nodes) || 0;
@@ -910,8 +1092,9 @@ window.__SAMPLE_GRAPH__ = {
     gNodes = gZoom.append("g").attr("class", "nodes");
 
     // links
-    linkSel = gLinks.selectAll("line").data(edges, d => d.id).enter().append("line")
+    linkSel = gLinks.selectAll("path").data(edges, d => d.id).enter().append("path")
       .attr("class", "link")
+      .attr("fill", "none")
       .attr("stroke", d => EDGE_STYLE[d.relation] ? EDGE_STYLE[d.relation].color : "#888")
       .attr("stroke-width", d => EDGE_STYLE[d.relation] ? EDGE_STYLE[d.relation].width : 1)
       .attr("stroke-dasharray", d => EDGE_STYLE[d.relation] && EDGE_STYLE[d.relation].dash ? EDGE_STYLE[d.relation].dash : null)
@@ -992,7 +1175,7 @@ window.__SAMPLE_GRAPH__ = {
 
   function updateSVGStyles() {
     const hi = highlightInfo();
-    nodeSel.style("display", d => d.visible ? null : "none")
+    nodeSel.style("display", d => d.shown ? null : "none")
       .classed("faded", d => hi.active && !hi.has(d.id))
       .classed("pinned", d => d.fx != null);
     nodeSel.select(".pin-dot").style("display", d => d.fx != null ? "block" : "none");
@@ -1000,13 +1183,13 @@ window.__SAMPLE_GRAPH__ = {
       .attr("stroke-width", d => d.id === state.selected ? 2.5 : (d.kind === "external" ? 1.2 : null));
     // labels: visible for labeled kinds OR highlighted/selected
     nodeSel.select("text").style("display", d => {
-      if (!d.visible) return "none";
+      if (!d.shown) return "none";
       if (LABELED_KINDS.has(d.kind)) return null;
       if (state.selected === d.id) return null;
       if (hi.active && hi.has(d.id) && (state.search || state.impactSet)) return null;
       return "none";
     });
-    linkSel.style("display", d => d.visible ? null : "none")
+    linkSel.style("display", d => d.shown ? null : "none")
       .style("opacity", d => {
         const base = CONF_OPACITY[d.confidence] != null ? CONF_OPACITY[d.confidence] : 1;
         if (hi.active && !hi.edge(d)) return 0.04;
@@ -1016,18 +1199,7 @@ window.__SAMPLE_GRAPH__ = {
   }
 
   function updatePositions() {
-    linkSel.each(function (d) {
-      const s = nodesById.get(d.sourceId), t = nodesById.get(d.targetId);
-      const dx = t.x - s.x, dy = t.y - s.y;
-      const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-      const ux = dx / dist, uy = dy / dist;
-      const st = EDGE_STYLE[d.relation] || {};
-      const tPad = t.r + (st.arrow ? 6 : 2);
-      const sPad = s.r + (st.doubleArrow ? 6 : 1);
-      d3.select(this)
-        .attr("x1", s.x + ux * sPad).attr("y1", s.y + uy * sPad)
-        .attr("x2", t.x - ux * tPad).attr("y2", t.y - uy * tPad);
-    });
+    linkSel.attr("d", d => pathOf(edgeGeom(d)));
     nodeSel.attr("transform", d => `translate(${d.x},${d.y})`);
   }
 
@@ -1038,15 +1210,15 @@ window.__SAMPLE_GRAPH__ = {
     const drag = d3.drag()
       .on("start", function (ev, d) {
         hideTooltip();
-        if (!ev.active) sim.alphaTarget(0.3).restart();
+        if (!ev.active) kickSim(true);
         d.fx = d.x; d.fy = d.y;
       })
       .on("drag", function (ev, d) {
-        d.fx = ev.x; d.fy = ev.y;
+        d.fx = ev.x; d.fy = ev.y; d.x = ev.x; d.y = ev.y;
         updatePositions();
       })
       .on("end", function (ev, d) {
-        if (!ev.active) sim.alphaTarget(0);
+        if (!ev.active) kickSim(false);
         d.fx = null; d.fy = null;
         d3.select(this).select(".pin-dot").style("display", "none");
         d3.select(this).classed("pinned", false);
@@ -1095,7 +1267,7 @@ window.__SAMPLE_GRAPH__ = {
       })
       .on("start", function (ev) {
         if (!ev.subject || !ev.subject.node) return;
-        if (!ev.active) sim.alphaTarget(0.3).restart();
+        if (!ev.active) kickSim(true);
         const n = ev.subject.node;
         n.fx = n.x; n.fy = n.y;
       })
@@ -1103,12 +1275,12 @@ window.__SAMPLE_GRAPH__ = {
         if (!ev.subject || !ev.subject.node) return;
         const p = transform.invert([ev.x, ev.y]);
         const n = ev.subject.node;
-        n.fx = p[0]; n.fy = p[1];
+        n.fx = p[0]; n.fy = p[1]; n.x = p[0]; n.y = p[1];
         drawCanvas();
       })
       .on("end", function (ev) {
         if (!ev.subject || !ev.subject.node) return;
-        if (!ev.active) sim.alphaTarget(0);
+        if (!ev.active) kickSim(false);
         const n = ev.subject.node;
         n.fx = null; n.fy = null;
         drawCanvas();
@@ -1130,7 +1302,7 @@ window.__SAMPLE_GRAPH__ = {
     const p = transform.invert([x, y]);
     let best = null, bestD = Infinity;
     for (const n of nodes) {
-      if (!n.visible) continue;
+      if (!n.shown) continue;
       const dx = n.x - p[0], dy = n.y - p[1];
       const d2 = dx * dx + dy * dy;
       const rr = Math.max(n.r + 3, 8);
@@ -1150,29 +1322,27 @@ window.__SAMPLE_GRAPH__ = {
 
     // edges
     for (const e of edges) {
-      if (!e.visible) continue;
-      const s = nodesById.get(e.sourceId), t = nodesById.get(e.targetId);
+      if (!e.shown) continue;
+      const g = edgeGeom(e);
       const st = EDGE_STYLE[e.relation] || { color: "#888", width: 1 };
       let op = CONF_OPACITY[e.confidence] != null ? CONF_OPACITY[e.confidence] : 1;
       if (hi.active && !hi.edge(e)) op = 0.04;
       ctx.globalAlpha = op;
-      ctx.strokeStyle = st.color; ctx.lineWidth = st.width / Math.max(transform.k, 1) * Math.max(transform.k, 1);
+      ctx.strokeStyle = st.color;
       ctx.lineWidth = st.width;
       ctx.setLineDash(st.dash ? st.dash.split(",").map(Number) : []);
-      const dx = t.x - s.x, dy = t.y - s.y, dist = Math.sqrt(dx * dx + dy * dy) || 1;
-      const ux = dx / dist, uy = dy / dist;
-      const x2 = t.x - ux * (t.r + (st.arrow ? 5 : 1)), y2 = t.y - uy * (t.r + (st.arrow ? 5 : 1));
-      const x1 = s.x + ux * s.r, y1 = s.y + uy * s.r;
-      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
-      if (st.arrow) drawArrowHead(x2, y2, ux, uy, st.color);
-      if (st.doubleArrow) drawArrowHead(x1, y1, -ux, -uy, st.color);
+      ctx.beginPath();
+      [g.start].concat(g.mid, [g.end]).forEach((p, i) => { if (i) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y); });
+      ctx.stroke();
+      if (st.arrow) drawArrowHead(g.end.x, g.end.y, g.endDir.x, g.endDir.y, st.color);
+      if (st.doubleArrow) drawArrowHead(g.start.x, g.start.y, -g.startDir.x, -g.startDir.y, st.color);
     }
     ctx.setLineDash([]);
     ctx.globalAlpha = 1;
 
     // nodes
     for (const n of nodes) {
-      if (!n.visible) continue;
+      if (!n.shown) continue;
       const faded = hi.active && !hi.has(n.id);
       ctx.globalAlpha = faded ? 0.12 : 1;
       drawCanvasNode(n);
@@ -1181,7 +1351,7 @@ window.__SAMPLE_GRAPH__ = {
     ctx.globalAlpha = 1;
     const showLabelZoom = transform.k > 0.55;
     for (const n of nodes) {
-      if (!n.visible) continue;
+      if (!n.shown) continue;
       const faded = hi.active && !hi.has(n.id);
       const want = (LABELED_KINDS.has(n.kind) && showLabelZoom) || state.selected === n.id || (hi.active && hi.has(n.id) && (state.search || state.impactSet));
       if (!want || faded) continue;
@@ -1247,6 +1417,8 @@ window.__SAMPLE_GRAPH__ = {
   }
   function redraw() {
     recomputeVisibility();
+    if (layoutMode === "force") commitVisibility();
+    scheduleRelayout();
     if (useCanvas) drawCanvas(); else updateSVGStyles();
     updateVisibleCount();
   }
@@ -1457,11 +1629,9 @@ window.__SAMPLE_GRAPH__ = {
     Object.keys(arrowColors).forEach(c => { s += `<marker id="a${c.replace("#", "")}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${c}"/></marker>`; });
     s += `</defs>`;
     visE.forEach(e => {
-      const a = nodesById.get(e.sourceId), b = nodesById.get(e.targetId), st = EDGE_STYLE[e.relation] || {};
-      const dx = b.x - a.x, dy = b.y - a.y, dist = Math.sqrt(dx * dx + dy * dy) || 1, ux = dx / dist, uy = dy / dist;
-      const x2 = b.x - ux * (b.r + (st.arrow ? 6 : 1)), y2 = b.y - uy * (b.r + (st.arrow ? 6 : 1));
+      const g = edgeGeom(e), st = g.style;
       const op = CONF_OPACITY[e.confidence] != null ? CONF_OPACITY[e.confidence] : 1;
-      s += `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${st.color}" stroke-width="${st.width}" opacity="${op}"${st.dash ? ` stroke-dasharray="${st.dash}"` : ""}${st.arrow ? ` marker-end="url(#a${st.color.replace("#", "")})"` : ""}/>`;
+      s += `<path d="${pathOf(g)}" fill="none" stroke="${st.color}" stroke-width="${st.width}" opacity="${op}"${st.dash ? ` stroke-dasharray="${st.dash}"` : ""}${st.arrow ? ` marker-end="url(#a${st.color.replace("#", "")})"` : ""}/>`;
     });
     vis.forEach(n => {
       const c = NODE_COLOR[n.kind], r = n.r, sh = NODE_SHAPE[n.kind];
@@ -1642,6 +1812,7 @@ window.__SAMPLE_GRAPH__ = {
       document.documentElement.setAttribute("data-theme", state.theme);
       if (useCanvas) drawCanvas();
     });
+    document.getElementById("tb-layered").addEventListener("click", () => setLayered(layoutMode !== "layered"));
     document.getElementById("tb-export").addEventListener("click", exportSVG);
     document.getElementById("dr-close").addEventListener("click", () => clearSelection());
   }
@@ -1685,10 +1856,20 @@ window.__SAMPLE_GRAPH__ = {
   renderSearch();
   setupToolbar();
   recomputeVisibility();
+  commitVisibility();
   if (useCanvas) initCanvas(); else initSVG();
   updateVisibleCount();
   fitView();
   document.getElementById("veil").classList.add("hide");
+  if (!elkAvailable) {
+    const lb = document.getElementById("tb-layered");
+    lb.disabled = true;
+    lb.title = "Layered layout unavailable: elkjs did not load (needs network access)";
+  } else {
+    let saved = null;
+    try { saved = localStorage.getItem("dartgraph.layout"); } catch (e) { /* storage unavailable */ }
+    if (saved === "layered") setLayered(true);
+  }
 })();
 </script>
 </body>
